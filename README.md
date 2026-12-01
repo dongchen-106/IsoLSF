@@ -1,8 +1,8 @@
 # IsoLSF: Isotropic Large-Kernel Network with Blind Spectral Feedback for Remote Sensing Pansharpening
 
-Official PyTorch implementation and pretrained weights for **IsoLSF** (*Journal of Applied Remote Sensing*).
+Official PyTorch implementation and pretrained weights for **IsoLSF** (*submitted to Journal of Applied Remote Sensing*).
 
-**Author:** Dong-Chen Wang (`w2220865733@gmail.com`)  
+**Author:** Dong-Chen Wang (`2024050908016@std.uestc.edu.cn`)  
 **Affiliation:** School of Optoelectronic Science and Engineering, University of Electronic Science and Technology of China (UESTC)
 
 ---
