@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+Data/
+data/*.h5
+data/*.mat
+outputs/
+results/
+*.log
+*.mat
+.DS_Store
+.vscode/
+.idea/
