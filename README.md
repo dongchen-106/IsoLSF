@@ -13,13 +13,13 @@ Official PyTorch implementation and pretrained weights for **IsoLSF** (*submitte
   <img src="assets/architecture.png" width="96%" alt="IsoLSF Architecture"/>
 </p>
 
-Deep learning pansharpening models trained at reduced resolution often face a trade-off between **scale overfitting** (caused by spatial downsampling bottlenecks) and **high-pass detail loss** (from narrow high-pass filtering), as well as spectral drift on real full-resolution acquisitions without sensor-specific modulation transfer function (MTF) priors.
+Remote sensing pansharpening requires synthesizing fine panchromatic (PAN) spatial structure while maintaining radiometric consistency with low-resolution multispectral (LRMS) observations. Fixed high-pass networks discard informative low- and mid-frequency PAN structure, whereas $1/4$-bottleneck U-Nets ingest coarse LRMS features internally and overshoot the full-resolution cross-scale equilibrium ($D_S \ge |\Delta Q|$) when paired with external observation-consistency feedback.
 
-**IsoLSF** addresses these challenges with three compact components:
+**IsoLSF** resolves both issues via **inverse-problem operator factorization** across two gradient-decoupled stages:
 
-1. **Resolution-Preserving Isotropic Trunk (Iso-Trunk):** Operates at native full spatial resolution across all layers with multi-scale isotropic large-kernel blocks (`LKBlock`), capturing broad spatial context without downsampling bottlenecks.
-2. **Pre-Normalized Bounded PAN-Guided Feature Modulation (NB-FiLM):** Normalizes both feature streams and bounds affine scale/shift parameters prior to residual addition for stable conditioning and fine spatial detail preservation.
-3. **Decoupled Blind Learned Spectral Feedback (Blind LSF):** Learns per-band spatial degradation kernels directly from reduced-resolution training pairs and back-projects spectral residuals to refine the fused image while detaching gradients from Iso-Trunk.
+1. **Resolution-Preserving Isotropic Fusion Trunk (`Iso-Trunk`):** Operating strictly on PAN and bicubic-upsampled LRMS at native spatial resolution (`LRMS-free`) via multi-scale depth-wise large-kernel blocks (`LKBlock`), concentrating its compact capacity (`194.0K` parameters on WV3) purely on spatial-prior synthesis.
+2. **Pre-Normalized Bounded PAN-Guided Modulation (`NB-FiLM`):** Executes FP32 channel pre-normalization and bounded hyperbolic tangent affine modulation prior to residual injection, ensuring edge-selective PAN conditioning and stable optimization conditioning across isotropic layers.
+3. **Decoupled Blind Learned Spectral Feedback (`Blind LSF`):** Serves as the sole explicit LRMS consistency projector, learning per-band $12\times 12$ degradation kernels directly from training pairs without predefined sensor MTF priors and back-projecting spectral residuals across a stop-gradient (`sg`) boundary to restore cross-scale equilibrium without overshoot.
 
 <p align="center">
   <img src="assets/paradigm_comparison.png" width="96%" alt="IsoLSF Paradigm Comparison"/>
@@ -32,8 +32,10 @@ Deep learning pansharpening models trained at reduced resolution often face a tr
 ```text
 IsoLSF/
 ├── assets/
-│   ├── architecture.png            # Overall architecture of IsoLSF
-│   └── paradigm_comparison.png     # Paradigm comparison and cross-sensor trade-offs
+│   ├── architecture.png            # Overall architecture, LKBlock, and NB-FiLM diagrams
+│   ├── paradigm_comparison.png     # Operator factorization comparison and visual trade-offs
+│   ├── rr_fr_tradeoff.png          # WV3 factorization ablation and cross-sensor HQNR benchmark
+│   └── interp_kernels.png          # Learned per-band 12x12 blind kernels and feedback gains
 ├── checkpoints/
 │   ├── isolsf_wv3.pt               # Pretrained EMA weights for WorldView-3 (8 bands)
 │   ├── isolsf_qb.pt                # Pretrained EMA weights for QuickBird (4 bands)
@@ -130,17 +132,34 @@ python train.py --dataset gf2 --data-root /path/to/Pancollection --epochs 100 --
 python train.py --dataset gf2 --data-root /path/to/Pancollection --epochs 200 --batch-size 128 --lr 2.5e-4 --resume-ema outputs/gf2_stage1/isolsf_gf2_ema.pt --output-dir outputs/gf2_stage2
 ```
 
-To reproduce the architectural ablation variants (`isolsf_no_lsf`, `unet_base`, `unet_cgfilm`, `unet_lsf`), pass `--arch <variant>` to `train.py`.
+To reproduce the architectural ablation variants (`isolsf_no_lsf`, `unet_base`, `unet_lsf`), pass `--arch <variant>` to `train.py`.
 
 ---
 
 ## Main Benchmark Results
 
-| Sensor | Params (K) | GMACs @ 512 | PSNR ↑ | SSIM ↑ | SAM ↓ | ERGAS ↓ | $D_\lambda$ ↓ | $D_S$ ↓ | HQNR ↑ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **WV3** (`L=8`) | 274.9 | 70.49 | 39.120 ± 2.570 | 0.974 ± 0.007 | 2.912 ± 0.539 | 2.139 ± 0.454 | 0.0166 ± 0.0062 | 0.0269 ± 0.0073 | **0.9570 ± 0.0121** |
-| **QB** (`L=4`) | 264.0 | 67.75 | 38.365 ± 1.754 | 0.960 ± 0.004 | 4.465 ± 0.738 | 3.691 ± 0.266 | 0.0508 ± 0.0162 | 0.0328 ± 0.0129 | **0.9182 ± 0.0263** |
-| **GF2** (`L=4`) | 264.0 | 67.75 | 43.191 ± 1.517 | 0.981 ± 0.004 | 0.719 ± 0.127 | 0.652 ± 0.104 | 0.0171 ± 0.0089 | 0.0367 ± 0.0078 | **0.9468 ± 0.0102** |
+Profiled uniformly at $512\times 512$ full resolution in PyTorch eager FP32 on an NVIDIA GeForce RTX 4090 (batch size 1):
+
+| Sensor | Params (K) | GMACs @ 512 | RTX 4090 (ms/img) | PSNR ↑ | SSIM ↑ | SAM ↓ | ERGAS ↓ | $D_\lambda$ ↓ | $D_S$ ↓ | HQNR ↑ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **WV3** (`L=8`) | 274.9 | 70.51 | 30.72 | 39.120 ± 2.570 | 0.974 ± 0.007 | 2.912 ± 0.539 | 2.139 ± 0.454 | 0.0166 ± 0.0062 | 0.0269 ± 0.0073 | **0.9570 ± 0.0121** |
+| **QB** (`L=4`) | 264.0 | 67.76 | 30.32 | 38.365 ± 1.754 | 0.960 ± 0.004 | 4.465 ± 0.738 | 3.691 ± 0.266 | 0.0508 ± 0.0162 | 0.0328 ± 0.0129 | **0.9182 ± 0.0263** |
+| **GF2** (`L=4`) | 264.0 | 67.76 | 30.32 | 43.191 ± 1.517 | 0.981 ± 0.004 | 0.719 ± 0.127 | 0.652 ± 0.104 | 0.0171 ± 0.0089 | 0.0367 ± 0.0078 | **0.9468 ± 0.0102** |
+
+---
+
+## Efficiency & Interpretability Highlights
+
+- **Efficiency vs. Universal Diffusion Models:** On WorldView-3, **IsoLSF** (`274.9K` params, `70.51` GMACs, `30.72` ms/img) uses **119× fewer parameters**, **40.2× fewer GMACs**, and **20.0× faster RTX 4090 inference** than FoundPS (`32.76M` params, `2,836.75` GMACs, `613.47` ms/img over 3 DDIM steps), while saving **57.7%–62.4%** parameters relative to $1/4$-bottleneck U-Net baselines (`PureU-Net-Base` / `PureU-Net-LSF`).
+- **Physical Sensor Optics Recovery:** Strictly from reduced-resolution pairs, **Blind LSF** recovers exact stride-4 sub-pixel sampling offsets (`(+0.50, +0.50)` px on WV3 and `(+0.49, +0.50)` px on GF2) and reproduces each sensor's Nyquist-MTF per-band optical blur ordering.
+
+<p align="center">
+  <img src="assets/rr_fr_tradeoff.png" width="96%" alt="IsoLSF Factorization Ablation and Cross-Sensor HQNR"/>
+</p>
+
+<p align="center">
+  <img src="assets/interp_kernels.png" width="96%" alt="Learned Per-Band 12x12 Blind Degradation Kernels"/>
+</p>
 
 ---
 
